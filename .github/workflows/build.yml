@@ -1,7 +1,10 @@
 name: Build APK
 on:
   push:
+    paths: ['HapticSync.zip']
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,9 +19,28 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleDebug --no-daemon
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/hs.p12"
+            echo "KS_PATH=$RUNNER_TEMP/hs.p12" >> "$GITHUB_ENV"
+          fi
+      - name: Build release APK
         working-directory: HapticSync
-      - uses: actions/upload-artifact@v4
-        with:
-          name: HapticSync-debug-apk
-          path: HapticSync/app/build/outputs/apk/debug/app-debug.apk
+        env:
+          KS_PASS: ${{ secrets.KS_PASS }}
+        run: gradle assembleRelease --no-daemon
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VER=$(grep -oP 'versionName = "\K[^"]+' HapticSync/app/build.gradle.kts)
+          cp HapticSync/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/HapticSync.apk"
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" "$RUNNER_TEMP/HapticSync.apk" --clobber
+          else
+            gh release create "v$VER" "$RUNNER_TEMP/HapticSync.apk" --title "HapticSync v$VER" --notes "HapticSync v$VER" --latest
+          fi
